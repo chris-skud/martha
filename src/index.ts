@@ -9,8 +9,8 @@ type Env = {
   TURSO_DATABASE_URL: string;
   TURSO_AUTH_TOKEN?: string;
   ADMIN_PASSWORD: string;
-  /** "false" makes the whole site require login. Default: anyone can read, only you can edit. */
-  PUBLIC_READ?: string;
+  /** The static frontend in public/. */
+  ASSETS: Fetcher;
   /** Photos (images/...) and nightly backups (backups/...). */
   BUCKET: R2Bucket;
 };
@@ -38,18 +38,18 @@ app.onError((err, c) => {
 
 // --- auth -----------------------------------------------------------------
 
+// Reading is open to anyone with a link; adding, editing and deleting need the password.
 app.use("*", async (c, next) => {
   c.set("authed", await verifySession(c.env.ADMIN_PASSWORD, getCookie(c, COOKIE)));
   const isRead = c.req.method === "GET" || c.req.method === "HEAD";
-  const open = c.req.path === "/api/login" || c.req.path === "/api/me" || c.req.path === "/bookmarklet";
-  const publicRead = c.env.PUBLIC_READ !== "false";
-  if (!open && !c.get("authed") && (!isRead || !publicRead)) {
+  const open = c.req.path === "/api/login" || c.req.path === "/bookmarklet";
+  if (!open && !isRead && !c.get("authed")) {
     return c.json({ error: "Please sign in" }, 401);
   }
   await next();
 });
 
-app.get("/api/me", (c) => c.json({ authed: c.get("authed"), publicRead: c.env.PUBLIC_READ !== "false" }));
+app.get("/api/me", (c) => c.json({ authed: c.get("authed") }));
 
 app.post("/api/login", async (c) => {
   const { password } = await c.req.json<{ password?: string }>().catch(() => ({ password: "" }));
@@ -174,7 +174,7 @@ app.post("/bookmarklet", async (c) => {
   return c.html(
     `<!doctype html><meta charset="utf-8"><title>Martha</title><script>` +
       `localStorage.setItem("martha-pending-import", ${JSON.stringify(json)});` +
-      `location.replace("/#/import?pending=1");</script>`,
+      `location.replace("/import?pending=1");</script>`,
   );
 });
 
@@ -269,6 +269,57 @@ app.get("/images/:key", async (c) => {
 });
 
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
+
+// --- shared links -----------------------------------------------------------------
+// /r/:id is the app page with the recipe's title, description and photo baked into the
+// <head>, so a link pasted into Messages, WhatsApp, Slack or email shows a preview card.
+
+app.get("/r/:id/edit", (c) => c.env.ASSETS.fetch(new URL("/", c.req.url)));
+app.get("/r/:id", async (c) => {
+  const page = await c.env.ASSETS.fetch(new URL("/", c.req.url));
+  let r = null;
+  try {
+    const client = getDb(c.env);
+    await db.ensureSchema(client);
+    r = await db.getRecipe(client, c.req.param("id"));
+  } catch (e) {
+    console.error("preview lookup failed", e);
+  }
+  if (!r || r.deleted_at) return page;
+
+  const url = new URL(c.req.url);
+  const pageUrl = `${url.origin}/r/${r.id}`;
+  const desc =
+    r.description ||
+    [r.category, r.servings && `Serves ${r.servings}`, r.ingredients.filter((l) => !l.startsWith("## ")).slice(0, 4).join(", ")]
+      .filter(Boolean)
+      .join(" · ");
+  const image = r.image_url ? new URL(r.image_url, url.origin).toString() : null;
+  const attr = (s: string) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;");
+  const tags = [
+    ["og:type", "article"],
+    ["og:site_name", "Martha"],
+    ["og:title", r.title],
+    ["og:description", desc.slice(0, 300)],
+    ["og:url", pageUrl],
+    ...(image ? [["og:image", image]] : []),
+  ]
+    .map(([p, v]) => `<meta property="${p}" content="${attr(v)}">`)
+    .concat(
+      `<meta name="description" content="${attr(desc.slice(0, 300))}">`,
+      `<meta name="twitter:card" content="${image ? "summary_large_image" : "summary"}">`,
+      `<link rel="canonical" href="${attr(pageUrl)}">`,
+    )
+    .join("");
+
+  const res = new HTMLRewriter()
+    .on("title", { element: (el) => void el.setInnerContent(`${r.title} · Martha`) })
+    .on("head", { element: (el) => void el.append(tags, { html: true }) })
+    .transform(page);
+  const headers = new Headers(res.headers);
+  headers.set("Cache-Control", "public, max-age=60");
+  return new Response(res.body, { status: 200, headers });
+});
 
 export default {
   fetch: app.fetch,

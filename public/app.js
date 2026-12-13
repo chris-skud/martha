@@ -1,8 +1,9 @@
 // Martha: plain ES modules, no build step, no framework. Hash routes:
-//   #/  #/r/:id  #/r/:id/edit  #/new  #/import  #/settings  #/cookbook
+//   /  /r/:id  /r/:id/edit  /new  /import  /settings  /cookbook
+// Real paths (not #hashes) so a shared /r/:id link gets a server-rendered preview card.
 
 const app = document.getElementById("app");
-let me = { authed: false, publicRead: true };
+let me = { authed: false };
 let facetsCache = null;
 
 // ---------- helpers ----------
@@ -80,6 +81,7 @@ async function facets(refresh = false) {
 function setNav(name) {
   document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === name));
   document.querySelectorAll("[data-auth]").forEach((a) => (a.hidden = !me.authed));
+  document.getElementById("nav-settings").textContent = me.authed ? "Keep safe" : "Sign in";
 }
 
 function needLogin() {
@@ -110,7 +112,6 @@ function bindLogin() {
 // ---------- views ----------
 async function viewList(params) {
   setNav("list");
-  if (!me.publicRead && !me.authed) return needLogin();
   const q = params.get("q") || "", category = params.get("category") || "", tag = params.get("tag") || "";
   const fav = params.get("favorite") === "1";
   const [recipes, f] = await Promise.all([api(`/api/recipes?${params}`), facets(true)]);
@@ -118,7 +119,7 @@ async function viewList(params) {
   const chip = (key, val, label, active) => {
     const p = new URLSearchParams(params);
     active ? p.delete(key) : p.set(key, val);
-    return `<a class="chip${active ? " on" : ""}" href="#/?${p}">${esc(label)}</a>`;
+    return `<a class="chip${active ? " on" : ""}" href="/?${p}">${esc(label)}</a>`;
   };
 
   app.innerHTML = `
@@ -135,19 +136,19 @@ async function viewList(params) {
     ${
       recipes.length
         ? `<section class="grid">${recipes.map(card).join("")}</section>`
-        : `<p class="empty">${q || category || tag || fav ? "No recipes match." : `No recipes yet. ${me.authed ? `<a href="#/new">Add one</a> or <a href="#/import">import one from the web</a>.` : ""}`}</p>`
+        : `<p class="empty">${q || category || tag || fav ? "No recipes match." : `No recipes yet. ${me.authed ? `<a href="/new">Add one</a> or <a href="/import">import one from the web</a>.` : ""}`}</p>`
     }`;
   document.getElementById("search").addEventListener("submit", (e) => {
     e.preventDefault();
     const p = new URLSearchParams(params);
     const v = e.target.q.value.trim();
     v ? p.set("q", v) : p.delete("q");
-    location.hash = `#/?${p}`;
+    go(`/?${p}`);
   });
 }
 
 const card = (r) => `
-  <a class="card" href="#/r/${r.id}">
+  <a class="card" href="/r/${r.id}">
     <div class="thumb">${r.image_url ? `<img src="${esc(r.image_url)}" alt="" loading="lazy">` : `<span>${esc(r.title[0])}</span>`}</div>
     <div class="card-body">
       <h3>${r.favorite ? '<span class="star" title="Favorite">★</span> ' : ""}${esc(r.title)}</h3>
@@ -166,7 +167,7 @@ function recipeArticle(r, { interactive = true } = {}) {
     <article class="recipe">
       ${r.image_url ? `<img class="hero" src="${esc(r.image_url)}" alt="">` : ""}
       <h1>${esc(r.title)}</h1>
-      <p class="muted">${[r.category, r.cuisine].filter(Boolean).map(esc).join(" · ")}${r.tags.length ? ` · ${r.tags.map((t) => (interactive ? `<a href="#/?tag=${encodeURIComponent(t)}">#${esc(t)}</a>` : `#${esc(t)}`)).join(" ")}` : ""}</p>
+      <p class="muted">${[r.category, r.cuisine].filter(Boolean).map(esc).join(" · ")}${r.tags.length ? ` · ${r.tags.map((t) => (interactive ? `<a href="/?tag=${encodeURIComponent(t)}">#${esc(t)}</a>` : `#${esc(t)}`)).join(" ")}` : ""}</p>
       ${r.description ? `<p class="desc">${esc(r.description)}</p>` : ""}
       ${meta.length ? `<p class="meta">${meta.join("")}</p>` : ""}
       <div class="cols">
@@ -182,17 +183,17 @@ let wakeLock = null;
 
 async function viewRecipe(id) {
   setNav("");
-  if (!me.publicRead && !me.authed) return needLogin();
   const r = await api(`/api/recipes/${id}`);
   document.title = `${r.title} · Martha`;
   app.innerHTML = `
     ${r.deleted_at ? `<p class="banner">This recipe is in the trash. <button id="restore">Restore it</button></p>` : ""}
     <div class="actions no-print">
       <button id="wake" class="ghost" title="Keep the screen on while you cook">☀ Keep screen on</button>
+      <button id="share">Share</button>
       <button id="print" class="ghost">Print</button>
       ${me.authed ? `
         <button id="fav" class="ghost">${r.favorite ? "★ Favorite" : "☆ Favorite"}</button>
-        <a class="button ghost" href="#/r/${r.id}/edit">Edit</a>
+        <a class="button ghost" href="/r/${r.id}/edit">Edit</a>
         <button id="history" class="ghost">History</button>
         ${r.deleted_at ? "" : `<button id="del" class="ghost danger">Delete</button>`}` : ""}
     </div>
@@ -208,6 +209,23 @@ async function viewRecipe(id) {
     }),
   );
   document.getElementById("print").onclick = () => window.print();
+  document.getElementById("share").onclick = async () => {
+    const url = `${location.origin}/r/${r.id}`;
+    // Phones get the native share sheet (Messages, WhatsApp, email…); desktops copy the link.
+    if (navigator.share && matchMedia("(pointer: coarse)").matches) {
+      try {
+        return await navigator.share({ title: r.title, text: r.description || r.title, url });
+      } catch (e) {
+        if (e.name === "AbortError") return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      toast("Link copied. Anyone with it can view this recipe.");
+    } catch {
+      prompt("Copy this link:", url);
+    }
+  };
   const wake = document.getElementById("wake");
   if (!("wakeLock" in navigator)) wake.hidden = true;
   wake.onclick = async () => {
@@ -238,7 +256,7 @@ async function viewRecipe(id) {
     if (!confirm(`Move "${r.title}" to the trash? You can restore it from Keep safe → Trash.`)) return;
     await api(`/api/recipes/${r.id}`, { method: "DELETE" });
     toast("Moved to trash");
-    location.hash = "#/";
+    go("/");
   });
   document.getElementById("restore")?.addEventListener("click", async () => {
     await api(`/api/recipes/${r.id}/restore`, { method: "POST" });
@@ -364,7 +382,7 @@ async function viewEdit(id, prefill) {
       dirty = false;
       window.removeEventListener("beforeunload", guard);
       toast("Saved");
-      location.hash = `#/r/${saved.id}`;
+      go(`/r/${saved.id}`);
     } catch (err) {
       toast(err.message, true);
       btn.disabled = false;
@@ -475,7 +493,7 @@ async function viewSettings() {
       <h2>Download</h2>
       <div class="row wrap">
         <a class="button" href="/api/export">Download all recipes (JSON)</a>
-        <a class="button ghost" href="#/cookbook">Printable cookbook / PDF</a>
+        <a class="button ghost" href="/cookbook">Printable cookbook / PDF</a>
       </div>
       <p class="muted">The JSON file includes every recipe, the trash and all history. You can restore from it below.</p>
 
@@ -497,7 +515,7 @@ async function viewSettings() {
       <h2>Trash</h2>
       ${
         trash.length
-          ? `<ul class="history">${trash.map((r) => `<li><a href="#/r/${r.id}">${esc(r.title)}</a><button class="ghost" data-restore="${r.id}">Restore</button></li>`).join("")}</ul>`
+          ? `<ul class="history">${trash.map((r) => `<li><a href="/r/${r.id}">${esc(r.title)}</a><button class="ghost" data-restore="${r.id}">Restore</button></li>`).join("")}</ul>`
           : `<p class="muted">Trash is empty.</p>`
       }
 
@@ -535,13 +553,12 @@ async function viewSettings() {
   document.getElementById("logout").onclick = async () => {
     await api("/api/logout", { method: "POST" });
     me = await api("/api/me");
-    location.hash = "#/";
+    go("/");
   };
 }
 
 async function viewCookbook() {
   setNav("settings");
-  if (!me.publicRead && !me.authed) return needLogin();
   const list = await api("/api/recipes");
   app.innerHTML = `<p class="muted no-print">Loading ${list.length} recipes…</p>`;
   const full = [];
@@ -559,9 +576,27 @@ async function viewCookbook() {
 }
 
 // ---------- router ----------
+function go(url, replace = false) {
+  history[replace ? "replaceState" : "pushState"](null, "", url);
+  route();
+}
+
+// Same-origin links are handled in the page; images, downloads and the API are left alone.
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[href]");
+  if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  if (a.target || a.hasAttribute("download") || a.href.startsWith("javascript:")) return;
+  const url = new URL(a.href);
+  if (url.origin !== location.origin || /^\/(api|images|bookmarklet)\b/.test(url.pathname)) return;
+  e.preventDefault();
+  go(url.pathname + url.search);
+});
+
 async function route() {
-  const [path, query = ""] = location.hash.replace(/^#/, "").split("?");
-  const params = new URLSearchParams(query);
+  // Old-style #/r/... links keep working.
+  if (location.hash.startsWith("#/")) return go(location.hash.slice(1), true);
+  const path = location.pathname;
+  const params = new URLSearchParams(location.search);
   const parts = path.split("/").filter(Boolean);
   document.title = "Martha · Recipes";
   if (wakeLock) wakeLock.release();
@@ -574,12 +609,12 @@ async function route() {
     else if (parts[0] === "cookbook") await viewCookbook();
     else await viewList(params);
   } catch (err) {
-    app.innerHTML = `<section class="narrow"><h1>Something went wrong</h1><p>${esc(err.message)}</p><p><a href="#/">Back to recipes</a></p></section>`;
+    app.innerHTML = `<section class="narrow"><h1>Something went wrong</h1><p>${esc(err.message)}</p><p><a href="/">Back to recipes</a></p></section>`;
   }
   window.scrollTo(0, 0);
 }
 
-window.addEventListener("hashchange", route);
+window.addEventListener("popstate", route);
 api("/api/me")
   .then((m) => (me = m))
   .catch(() => {})

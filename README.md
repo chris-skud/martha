@@ -50,7 +50,14 @@ npm run deploy
 
 Tables are created automatically on the first request. Open the URL wrangler prints, go to **Keep safe**, and sign in.
 
-By default anyone with the link can *read* recipes (nice for family) and only you can edit. To make it fully private, set `"PUBLIC_READ": "false"` in `wrangler.jsonc`, or put it behind Cloudflare Access.
+## Sharing
+
+Anyone can **view** recipes without signing in. Only you, with the password, can add, edit or delete them.
+Each recipe has a **Share** button: on a phone it opens the share sheet, on a computer it copies the link.
+Share links (`/r/<id>`) are rendered with the recipe's title, description and photo, so they show a
+preview card in Messages, WhatsApp, Slack, email and so on. Pages are marked `noindex`, so recipes
+reach people through links you share rather than through Google search.
+
 To use your own domain, add a custom domain to the `martha` Worker in the Cloudflare dashboard.
 
 ## Local development
