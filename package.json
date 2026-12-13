@@ -1,0 +1,26 @@
+{
+  "name": "martha",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "db:local": "turso dev --db-file .local/martha.db --port 8080",
+    "deploy": "wrangler deploy",
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "backup": "node scripts/backup.mjs"
+  },
+  "dependencies": {
+    "@libsql/client": "^0.18.0",
+    "hono": "^5.0.2"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261210.1",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.173.1"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261208.1": true
+  }
+}
