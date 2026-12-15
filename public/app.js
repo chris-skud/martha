@@ -769,6 +769,13 @@ async function route() {
 }
 
 window.addEventListener("popstate", route);
+
+// Installed-app support: offline copies of recipes you've viewed (see /sw.js).
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js").catch((e) => console.warn("service worker", e));
+}
+window.addEventListener("offline", () => toast("You're offline. Recipes you've opened before still work."));
+window.addEventListener("online", () => toast("Back online"));
 api("/api/me")
   .then((m) => (me = m))
   .catch(() => {})
