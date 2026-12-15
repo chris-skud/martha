@@ -1,11 +1,15 @@
 // Sessions: an HttpOnly cookie holding "<who>.<expiry>.<HMAC(who.expiry)>".
+// They slide: each visit renews the 90 days (at most once a day), so people who use
+// Martha regularly stay signed in; 90 days without a visit and they sign in again.
 // <who> is a users.id (Google sign-in) or "admin" (the ADMIN_PASSWORD break-glass login).
 // The HMAC key is derived from ADMIN_PASSWORD, so changing that password signs everyone out.
 // Every request also re-checks the users table, so disabling someone takes effect at once.
 
 export const COOKIE = "martha_session";
 export const ADMIN_ID = "admin";
-const MAX_AGE_S = 60 * 60 * 24 * 90;
+export const MAX_AGE_S = 60 * 60 * 24 * 90;
+/** Re-issue the cookie once it's this old, rather than on every request. */
+const RENEW_AFTER_S = 60 * 60 * 24;
 
 const enc = new TextEncoder();
 
@@ -35,14 +39,24 @@ export async function makeSession(secret: string, who: string): Promise<{ value:
   return { value: `${body}.${await hmac(sessionKey(secret), body)}`, maxAge: MAX_AGE_S };
 }
 
-/** Returns who the session belongs to, or null if it's missing, expired or forged. */
+/** Who the session belongs to, or null if it's missing, expired or forged. */
 export async function verifySession(secret: string | undefined, value: string | undefined): Promise<string | null> {
+  return (await readSession(secret, value))?.who ?? null;
+}
+
+/** Like verifySession, plus whether it's time to renew the cookie. */
+export async function readSession(
+  secret: string | undefined, value: string | undefined,
+): Promise<{ who: string; renew: boolean } | null> {
   if (!secret || !value) return null;
   const parts = value.split(".");
   if (parts.length !== 3) return null;
   const [who, exp, sig] = parts;
-  if (!who || !exp || Number(exp) < Date.now() / 1000) return null;
-  return (await safeEqual(sig, await hmac(sessionKey(secret), `${who}.${exp}`))) ? who : null;
+  const expires = Number(exp);
+  const now = Date.now() / 1000;
+  if (!who || !(expires > now)) return null;
+  if (!(await safeEqual(sig, await hmac(sessionKey(secret), `${who}.${exp}`)))) return null;
+  return { who, renew: expires - now < MAX_AGE_S - RENEW_AFTER_S };
 }
 
 export function randomToken(bytes = 32): string {

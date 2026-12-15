@@ -3,7 +3,7 @@ import { getCookie, setCookie, deleteCookie } from "hono/cookie";
 import { createClient, type Client } from "@libsql/client/web";
 import * as db from "./db.ts";
 import { extractRecipe, scrapeUrl } from "./scrape.ts";
-import { ADMIN_ID, COOKIE, makeSession, randomToken, safeEqual, sha256b64url, sign, unsign, verifySession } from "./auth.ts";
+import { ADMIN_ID, COOKIE, makeSession, randomToken, readSession, safeEqual, sha256b64url, sign, unsign } from "./auth.ts";
 import { authorizeUrl, exchangeCode } from "./google.ts";
 import type { Role } from "./types.ts";
 
@@ -59,7 +59,8 @@ app.use("*", async (c, next) => {
   const client = getDb(c.env);
   c.set("db", client);
   let me: Me | null = null;
-  const who = await verifySession(c.env.ADMIN_PASSWORD, getCookie(c, COOKIE));
+  const session = await readSession(c.env.ADMIN_PASSWORD, getCookie(c, COOKIE));
+  const who = session?.who;
   if (who === ADMIN_ID) {
     me = { id: ADMIN_ID, name: "Admin", email: null, role: "admin", picture: null, viaPassword: true };
   } else if (who) {
@@ -68,6 +69,11 @@ app.use("*", async (c, next) => {
     if (u && !u.disabled_at) me = { id: u.id, name: u.name, email: u.email, role: u.role, picture: u.picture, viaPassword: false };
   }
   c.set("me", me);
+  // Sliding session: an active, still-valid person gets a fresh 90 days (at most once a day).
+  if (me && session?.renew && c.req.path !== "/api/logout") {
+    const s = await makeSession(c.env.ADMIN_PASSWORD, session.who);
+    setCookie(c, COOKIE, s.value, { ...SESSION_COOKIE_OPTS, maxAge: s.maxAge });
+  }
 
   const isRead = c.req.method === "GET" || c.req.method === "HEAD";
   const open = ["/api/login", "/api/logout", "/bookmarklet"].includes(c.req.path);

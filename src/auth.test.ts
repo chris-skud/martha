@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { makeSession, verifySession, sign, unsign } from "./auth.ts";
+import { makeSession, verifySession, readSession, sign, unsign, MAX_AGE_S } from "./auth.ts";
 import { profileFromClaims } from "./google.ts";
 
 test("sessions identify the user and resist tampering", async () => {
@@ -31,4 +31,17 @@ test("validates Google ID token claims", () => {
   assert.throws(() => profileFromClaims({ ...ok, exp: 1 }, "client-1", "n1"), /expired/);
   assert.throws(() => profileFromClaims(ok, "client-1", "n2"), /didn't match/);
   assert.throws(() => profileFromClaims({ ...ok, email_verified: false }, "client-1", "n1"), /verified/);
+});
+
+test("sessions slide: fresh ones aren't renewed, day-old ones are", async (t) => {
+  const fresh = await makeSession("pw", "u1");
+  assert.deepEqual(await readSession("pw", fresh.value), { who: "u1", renew: false });
+
+  const realNow = Date.now;
+  t.after(() => (Date.now = realNow));
+  Date.now = () => realNow() + 2 * 86400_000; // two days later
+  assert.deepEqual(await readSession("pw", fresh.value), { who: "u1", renew: true });
+
+  Date.now = () => realNow() + (MAX_AGE_S + 60) * 1000; // past expiry with no visit
+  assert.equal(await readSession("pw", fresh.value), null);
 });
