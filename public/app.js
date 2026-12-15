@@ -156,6 +156,7 @@ async function viewList(params) {
         ${f.categories.map((c) => chip("category", c.name, c.name, c.name === category)).join("")}
       </div>
       ${f.contributors.length > 1 || by ? `<div class="chips people"><span class="muted">Added by</span>${f.contributors.map((p) => chip("by", p.id, p.name, p.id === by)).join("")}</div>` : ""}
+      ${signedIn() && recipes.length ? `<p class="list-tools"><a class="button ghost small" href="/cookbook${params.toString() ? `?${params}` : ""}">Print ${params.toString() ? "these" : "all"} as a cookbook</a></p>` : ""}
       ${f.tags.length ? `<div class="chips tags">${f.tags.slice(0, 24).map((t) => chip("tag", t.name, "#" + t.name, t.name === tag)).join("")}</div>` : ""}
     </section>
     ${
@@ -532,6 +533,10 @@ async function viewSettings(params) {
         <p>You can add, import and edit any recipe. Recipes you add say “Added by ${esc(u.name)}”.
            If you move one to the trash by mistake, ask an admin to restore it.</p>
         <p><a href="/?by=${encodeURIComponent(u.id)}">See the recipes you've added</a></p>
+        <h2>Cookbook</h2>
+        <p>Print every recipe as a cookbook, or save it as a PDF. To print just some of them, filter the recipe list
+          (by category, tag, favorites or who added them) and use <b>Print as cookbook</b> there.</p>
+        <p><a class="button ghost" href="/cookbook">Printable cookbook / PDF</a></p>
         <button id="logout" class="ghost">Sign out</button>
       </section>`;
     return bindLogout();
@@ -679,22 +684,49 @@ function bindLogout() {
   };
 }
 
-async function viewCookbook() {
-  setNav("settings");
-  const list = await api("/api/recipes");
+async function viewCookbook(params) {
+  setNav(isAdmin() ? "settings" : "");
+  const filter = new URLSearchParams();
+  for (const k of ["q", "category", "tag", "by", "favorite"]) if (params.get(k)) filter.set(k, params.get(k));
+  const [list, f] = await Promise.all([api(`/api/recipes?${filter}`), facets()]);
+  if (!list.length) {
+    app.innerHTML = `<section class="narrow"><h1>Nothing to print</h1><p>No recipes match. <a href="/">Back to recipes</a></p></section>`;
+    return;
+  }
   app.innerHTML = `<p class="muted no-print">Loading ${list.length} recipes…</p>`;
   const full = [];
   for (let i = 0; i < list.length; i += 8) {
     full.push(...(await Promise.all(list.slice(i, i + 8).map((r) => api(`/api/recipes/${r.id}`)))));
   }
   full.sort((a, b) => (a.category || "~").localeCompare(b.category || "~") || a.title.localeCompare(b.title));
+
+  // Cover title describes what's in this cookbook.
+  const by = f.contributors.find((p) => p.id === filter.get("by"))?.name;
+  const subtitle = [
+    filter.get("favorite") && "Favorites",
+    filter.get("category"),
+    filter.get("tag") && `#${filter.get("tag")}`,
+    by && `Added by ${by}`,
+    filter.get("q") && `“${filter.get("q")}”`,
+  ].filter(Boolean).join(" · ");
+  const date = new Date().toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" });
+
   app.innerHTML = `
-    <div class="actions no-print"><button onclick="window.print()">Print / Save as PDF</button></div>
+    <div class="actions no-print">
+      <a class="button ghost" href="/${filter.toString() ? `?${filter}` : ""}">Back</a>
+      <button onclick="window.print()">Print / Save as PDF</button>
+    </div>
+    <p class="muted no-print">In the print dialog, choose <b>Save as PDF</b> as the destination to keep a copy. Each recipe starts on a new page.</p>
     <section class="cookbook">
-      <div class="cover"><h1>Our Family Recipes</h1><p>${full.length} recipes · ${new Date().toLocaleDateString(undefined, { year: "numeric", month: "long", day: "numeric" })}</p></div>
+      <div class="cover">
+        <h1>Our Family Recipes</h1>
+        ${subtitle ? `<h2>${esc(subtitle)}</h2>` : ""}
+        <p>${full.length} recipe${full.length === 1 ? "" : "s"} · ${date}</p>
+      </div>
       <div class="toc"><h2>Contents</h2><ol>${full.map((r) => `<li>${esc(r.title)}${r.category ? ` <span class="muted">· ${esc(r.category)}</span>` : ""}</li>`).join("")}</ol></div>
       ${full.map((r) => recipeArticle(r, { interactive: false })).join("")}
     </section>`;
+  document.title = `Our Family Recipes${subtitle ? ` · ${subtitle}` : ""}`;
 }
 
 // ---------- router ----------
@@ -728,7 +760,7 @@ async function route() {
     else if (parts[0] === "new") await viewEdit(null);
     else if (parts[0] === "import") await viewImport(params);
     else if (parts[0] === "settings") await viewSettings(params);
-    else if (parts[0] === "cookbook") await viewCookbook();
+    else if (parts[0] === "cookbook") await viewCookbook(params);
     else await viewList(params);
   } catch (err) {
     app.innerHTML = `<section class="narrow"><h1>Something went wrong</h1><p>${esc(err.message)}</p><p><a href="/">Back to recipes</a></p></section>`;

@@ -165,3 +165,6 @@ summary { cursor: pointer; font-weight: 600; }
 .chips.people > .muted { font-size: .85rem; margin-right: .25rem; }
 .card .by { margin-top: .15rem; font-size: .8rem; }
 #add-person { margin-top: 1rem; }
+
+.list-tools { margin: 0; }
+.cookbook .cover h2 { font-weight: 400; font-style: italic; margin-top: .25rem; }
