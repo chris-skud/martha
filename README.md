@@ -50,6 +50,25 @@ npm run deploy
 
 Tables are created automatically on the first request. Open the URL wrangler prints, go to **Keep safe**, and sign in.
 
+## Family & friends (accounts)
+
+Anyone can view recipes. Signing in is **invite-only**: people sign in with Google, and only
+email addresses you've added under **Admin → People** get in. Nobody can sign themselves up.
+
+- **Editors** can add, import and edit any recipe, and move recipes to the trash.
+- **Admins** can also manage people, restore from the trash, export and back up, and change who a recipe is credited to.
+- Recipes show **Added by …**, the recipe list can be filtered by who added them, and History shows who made each change.
+- Disabling someone signs them out immediately; their recipes stay.
+- The `ADMIN_PASSWORD` login still works as a break-glass admin (rate limited to 5 tries/min per IP).
+
+One-time Google setup:
+1. In [Google Cloud Console](https://console.cloud.google.com/), create a project, then **Google Auth Platform → Branding** (app name, your email) and **Audience → External → Publish app**.
+   Only the basic `openid email profile` scopes are used, so Google doesn't need to review the app.
+2. **Clients → Create client → Web application**. Authorized redirect URI:
+   `https://martha.<you>.workers.dev/auth/google/callback` (plus `http://localhost:8787/auth/google/callback` for local dev).
+3. `npx wrangler secret put GOOGLE_CLIENT_ID` and `npx wrangler secret put GOOGLE_CLIENT_SECRET`.
+4. Sign in with the admin password, add yourself under **People** as an admin, then sign in with Google.
+
 ## Sharing
 
 Anyone can **view** recipes without signing in. Only you, with the password, can add, edit or delete them.

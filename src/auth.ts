@@ -1,16 +1,21 @@
-// Single-user auth: one ADMIN_PASSWORD secret. Logging in sets an HttpOnly cookie
-// holding "<expiry>.<HMAC(expiry)>", keyed by the password, so changing the password
-// signs everyone out. No user table, nothing to leak.
+// Sessions: an HttpOnly cookie holding "<who>.<expiry>.<HMAC(who.expiry)>".
+// <who> is a users.id (Google sign-in) or "admin" (the ADMIN_PASSWORD break-glass login).
+// The HMAC key is derived from ADMIN_PASSWORD, so changing that password signs everyone out.
+// Every request also re-checks the users table, so disabling someone takes effect at once.
 
 export const COOKIE = "martha_session";
+export const ADMIN_ID = "admin";
 const MAX_AGE_S = 60 * 60 * 24 * 90;
 
 const enc = new TextEncoder();
 
+export function b64url(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
 async function hmac(secret: string, msg: string): Promise<string> {
   const key = await crypto.subtle.importKey("raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const sig = new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(msg)));
-  return btoa(String.fromCharCode(...sig)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+  return b64url(new Uint8Array(await crypto.subtle.sign("HMAC", key, enc.encode(msg))));
 }
 
 /** Length-independent comparison via HMAC of both sides. */
@@ -22,14 +27,40 @@ export async function safeEqual(a: string, b: string): Promise<boolean> {
   return diff === 0 && x.length === y.length;
 }
 
-export async function makeSession(secret: string): Promise<{ value: string; maxAge: number }> {
+const sessionKey = (secret: string) => `martha-session:${secret}`;
+
+export async function makeSession(secret: string, who: string): Promise<{ value: string; maxAge: number }> {
   const exp = String(Math.floor(Date.now() / 1000) + MAX_AGE_S);
-  return { value: `${exp}.${await hmac(secret, exp)}`, maxAge: MAX_AGE_S };
+  const body = `${who}.${exp}`;
+  return { value: `${body}.${await hmac(sessionKey(secret), body)}`, maxAge: MAX_AGE_S };
 }
 
-export async function verifySession(secret: string | undefined, value: string | undefined): Promise<boolean> {
-  if (!secret || !value) return false;
-  const [exp, sig] = value.split(".");
-  if (!exp || !sig || Number(exp) < Date.now() / 1000) return false;
-  return safeEqual(sig, await hmac(secret, exp));
+/** Returns who the session belongs to, or null if it's missing, expired or forged. */
+export async function verifySession(secret: string | undefined, value: string | undefined): Promise<string | null> {
+  if (!secret || !value) return null;
+  const parts = value.split(".");
+  if (parts.length !== 3) return null;
+  const [who, exp, sig] = parts;
+  if (!who || !exp || Number(exp) < Date.now() / 1000) return null;
+  return (await safeEqual(sig, await hmac(sessionKey(secret), `${who}.${exp}`))) ? who : null;
+}
+
+export function randomToken(bytes = 32): string {
+  return b64url(crypto.getRandomValues(new Uint8Array(bytes)));
+}
+
+export async function sha256b64url(s: string): Promise<string> {
+  return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(s))));
+}
+
+/** Sign a short-lived value (the OAuth state cookie) so it can't be tampered with. */
+export async function sign(secret: string, value: string): Promise<string> {
+  return `${value}.${await hmac(`martha-oauth:${secret}`, value)}`;
+}
+export async function unsign(secret: string, signed: string | undefined): Promise<string | null> {
+  if (!signed) return null;
+  const i = signed.lastIndexOf(".");
+  if (i < 1) return null;
+  const value = signed.slice(0, i);
+  return (await safeEqual(signed.slice(i + 1), await hmac(`martha-oauth:${secret}`, value))) ? value : null;
 }

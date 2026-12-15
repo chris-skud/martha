@@ -3,7 +3,9 @@
 // Real paths (not #hashes) so a shared /r/:id link gets a server-rendered preview card.
 
 const app = document.getElementById("app");
-let me = { authed: false };
+let me = { user: null, googleEnabled: false };
+const signedIn = () => !!me.user;
+const isAdmin = () => me.user?.role === "admin";
 let facetsCache = null;
 
 // ---------- helpers ----------
@@ -19,7 +21,7 @@ async function api(path, opts = {}) {
   const res = await fetch(path, init);
   const data = res.headers.get("content-type")?.includes("json") ? await res.json() : await res.text();
   if (!res.ok) {
-    if (res.status === 401 && me.authed) me.authed = false;
+    if (res.status === 401 && me.user) me.user = null;
     throw new Error(data?.error || `Request failed (${res.status})`);
   }
   return data;
@@ -80,8 +82,8 @@ async function facets(refresh = false) {
 
 function setNav(name) {
   document.querySelectorAll("[data-nav]").forEach((a) => a.classList.toggle("active", a.dataset.nav === name));
-  document.querySelectorAll("[data-auth]").forEach((a) => (a.hidden = !me.authed));
-  document.getElementById("nav-settings").textContent = me.authed ? "Keep safe" : "Sign in";
+  document.querySelectorAll("[data-auth]").forEach((a) => (a.hidden = !signedIn()));
+  document.getElementById("nav-settings").textContent = isAdmin() ? "Admin" : signedIn() ? "Account" : "Sign in";
 }
 
 function needLogin() {
@@ -89,11 +91,28 @@ function needLogin() {
   bindLogin();
 }
 
-const loginForm = () => `
-  <form id="login" class="stack">
-    <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
-    <button>Sign in</button>
-  </form>`;
+const SIGNIN_MESSAGES = {
+  "not-invited": "That Google account hasn't been invited. Ask the person who runs this recipe box to add your email address.",
+  expired: "That sign-in took too long or was interrupted. Please try again.",
+  cancelled: "Sign-in was cancelled.",
+  error: "Google sign-in didn't work. Please try again.",
+  unavailable: "Google sign-in isn't set up yet.",
+};
+
+const loginForm = (message) => {
+  const next = encodeURIComponent(location.pathname === "/settings" ? "/" : location.pathname + location.search);
+  return `
+  ${message ? `<p class="banner">${esc(message)}</p>` : ""}
+  ${me.googleEnabled ? `<p><a class="button google" href="/auth/google?next=${next}">Sign in with Google</a></p>
+    <p class="muted">Recipes are open to everyone. Family and friends who've been invited can sign in to add and edit them. <a href="/privacy">Privacy</a></p>` : ""}
+  <details ${me.googleEnabled ? "" : "open"}>
+    <summary>Admin password</summary>
+    <form id="login" class="stack">
+      <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+      <button>Sign in</button>
+    </form>
+  </details>`;
+};
 
 function bindLogin() {
   document.getElementById("login")?.addEventListener("submit", async (e) => {
@@ -113,6 +132,7 @@ function bindLogin() {
 async function viewList(params) {
   setNav("list");
   const q = params.get("q") || "", category = params.get("category") || "", tag = params.get("tag") || "";
+  const by = params.get("by") || "";
   const fav = params.get("favorite") === "1";
   const [recipes, f] = await Promise.all([api(`/api/recipes?${params}`), facets(true)]);
 
@@ -131,12 +151,13 @@ async function viewList(params) {
         ${chip("favorite", "1", "★ Favorites", fav)}
         ${f.categories.map((c) => chip("category", c.name, c.name, c.name === category)).join("")}
       </div>
+      ${f.contributors.length > 1 || by ? `<div class="chips people"><span class="muted">Added by</span>${f.contributors.map((p) => chip("by", p.id, p.name, p.id === by)).join("")}</div>` : ""}
       ${f.tags.length ? `<div class="chips tags">${f.tags.slice(0, 24).map((t) => chip("tag", t.name, "#" + t.name, t.name === tag)).join("")}</div>` : ""}
     </section>
     ${
       recipes.length
         ? `<section class="grid">${recipes.map(card).join("")}</section>`
-        : `<p class="empty">${q || category || tag || fav ? "No recipes match." : `No recipes yet. ${me.authed ? `<a href="/new">Add one</a> or <a href="/import">import one from the web</a>.` : ""}`}</p>`
+        : `<p class="empty">${q || category || tag || fav || by ? "No recipes match." : `No recipes yet. ${signedIn() ? `<a href="/new">Add one</a> or <a href="/import">import one from the web</a>.` : ""}`}</p>`
     }`;
   document.getElementById("search").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -153,6 +174,7 @@ const card = (r) => `
     <div class="card-body">
       <h3>${r.favorite ? '<span class="star" title="Favorite">★</span> ' : ""}${esc(r.title)}</h3>
       <p class="muted">${[r.category, fmtMin(r.total_minutes), r.source_name].filter(Boolean).map(esc).join(" · ")}</p>
+      ${r.created_by_name ? `<p class="muted by">Added by ${esc(r.created_by_name)}</p>` : ""}
     </div>
   </a>`;
 
@@ -175,7 +197,12 @@ function recipeArticle(r, { interactive = true } = {}) {
         <section><h2>Instructions</h2>${renderList(r.instructions, true, "steps")}</section>
       </div>
       ${r.notes ? `<section class="notes"><h2>Notes</h2><p>${esc(r.notes).replace(/\n/g, "<br>")}</p></section>` : ""}
-      <p class="muted source">${sourceLink(r)}</p>
+      <p class="muted source">${[
+        sourceLink(r),
+        r.created_by_name &&
+          `Added by ${interactive ? `<a href="/?by=${encodeURIComponent(r.created_by)}">${esc(r.created_by_name)}</a>` : esc(r.created_by_name)}`,
+        interactive && r.updated_by_name && r.updated_by !== r.created_by && `Last edited by ${esc(r.updated_by_name)}`,
+      ].filter(Boolean).join(" · ")}</p>
     </article>`;
 }
 
@@ -186,12 +213,12 @@ async function viewRecipe(id) {
   const r = await api(`/api/recipes/${id}`);
   document.title = `${r.title} · Martha`;
   app.innerHTML = `
-    ${r.deleted_at ? `<p class="banner">This recipe is in the trash. <button id="restore">Restore it</button></p>` : ""}
+    ${r.deleted_at ? `<p class="banner">This recipe is in the trash. ${isAdmin() ? `<button id="restore">Restore it</button>` : ""}</p>` : ""}
     <div class="actions no-print">
       <button id="wake" class="ghost" title="Keep the screen on while you cook">☀ Keep screen on</button>
       <button id="share">Share</button>
       <button id="print" class="ghost">Print</button>
-      ${me.authed ? `
+      ${signedIn() ? `
         <button id="fav" class="ghost">${r.favorite ? "★ Favorite" : "☆ Favorite"}</button>
         <a class="button ghost" href="/r/${r.id}/edit">Edit</a>
         <button id="history" class="ghost">History</button>
@@ -245,15 +272,19 @@ async function viewRecipe(id) {
       toast(e.message, true);
     }
   };
-  if (!me.authed) return;
+  if (!signedIn()) return;
 
-  const save = (patch) => api(`/api/recipes/${r.id}`, { method: "PUT", json: { ...r, ...patch } });
+  // Never send created_by from here: only the edit form's "Added by" control changes credit.
+  const save = (patch) => {
+    const { created_by, ...rest } = { ...r, ...patch };
+    return api(`/api/recipes/${r.id}`, { method: "PUT", json: rest });
+  };
   document.getElementById("fav").onclick = async () => {
     await save({ favorite: !r.favorite });
     route();
   };
   document.getElementById("del")?.addEventListener("click", async () => {
-    if (!confirm(`Move "${r.title}" to the trash? You can restore it from Keep safe → Trash.`)) return;
+    if (!confirm(`Move "${r.title}" to the trash? ${isAdmin() ? "You can restore it from Admin → Trash." : "An admin can restore it if you change your mind."}`)) return;
     await api(`/api/recipes/${r.id}`, { method: "DELETE" });
     toast("Moved to trash");
     go("/");
@@ -269,14 +300,15 @@ async function viewRecipe(id) {
     box.innerHTML = `<h2>History</h2><p class="muted">Every saved version is kept. Restoring one saves it as the newest version.</p>
       <ul class="history">${revs
         .map(
-          (v, i) => `<li><span>${new Date(v.created_at).toLocaleString()} · ${esc(v.action)} · “${esc(v.snapshot.title)}”</span>
+          (v, i) => `<li><span>${new Date(v.created_at).toLocaleString()} · ${esc(v.action)}${v.user_name ? ` by ${esc(v.user_name)}` : ""} · “${esc(v.snapshot.title)}”</span>
           ${i === 0 ? '<span class="muted">current</span>' : `<button class="ghost" data-rev="${i}">Restore this version</button>`}</li>`,
         )
         .join("")}</ul>`;
     box.querySelectorAll("[data-rev]").forEach((b) =>
       b.addEventListener("click", async () => {
         const snap = revs[Number(b.dataset.rev)].snapshot;
-        await save({ ...snap, favorite: snap.favorite });
+        const { created_by, updated_by, ...fields } = snap;
+        await save({ ...fields, favorite: snap.favorite });
         toast("Version restored");
         route();
       }),
@@ -293,9 +325,9 @@ function importNotice({ partial, guessed }) {
 
 async function viewEdit(id, prefill, notice) {
   setNav(id ? "" : prefill ? "import" : "new");
-  if (!me.authed) return needLogin();
+  if (!signedIn()) return needLogin();
   const r = id ? await api(`/api/recipes/${id}`) : { tags: [], ingredients: [], instructions: [], ...(prefill || {}) };
-  const f = await facets();
+  const [f, people] = await Promise.all([facets(), id && isAdmin() ? api("/api/users") : null]);
   const v = (k) => esc(r[k] ?? "");
   app.innerHTML = `
     <section class="narrow">
@@ -334,6 +366,10 @@ async function viewEdit(id, prefill, notice) {
           <label>Source <input name="source_name" value="${v("source_name")}" placeholder="Mom"></label>
           <label>Source URL <input name="source_url" type="url" value="${v("source_url")}"></label>
         </div>
+        ${people ? `<label>Added by <small>shown on the recipe and used by the "Added by" filter</small>
+          <select name="created_by"><option value="">(nobody)</option>${people
+            .map((p) => `<option value="${esc(p.id)}" ${p.id === r.created_by ? "selected" : ""}>${esc(p.name)}${p.disabled_at ? " (disabled)" : ""}</option>`)
+            .join("")}</select></label>` : ""}
         <label class="check"><input type="checkbox" name="favorite" ${r.favorite ? "checked" : ""}> Favorite</label>
         <div class="row end">
           <a class="button ghost" href="${id ? `#/r/${id}` : "#/"}">Cancel</a>
@@ -404,7 +440,7 @@ function bookmarklet() {
 
 async function viewImport(params) {
   setNav("import");
-  if (!me.authed) return needLogin();
+  if (!signedIn()) return needLogin();
 
   if (params.get("pending")) {
     const raw = localStorage.getItem("martha-pending-import");
@@ -475,17 +511,62 @@ async function viewImport(params) {
   }
 }
 
-async function viewSettings() {
+async function viewSettings(params) {
   setNav("settings");
-  if (!me.authed) {
-    app.innerHTML = `<section class="narrow"><h1>Sign in</h1>
-      <p class="muted">Sign in to add and edit recipes, export them, and restore backups.</p>${loginForm()}</section>`;
+  if (!signedIn()) {
+    app.innerHTML = `<section class="narrow"><h1>Sign in</h1>${loginForm(SIGNIN_MESSAGES[params.get("signin")])}</section>`;
+    history.replaceState(null, "", "/settings");
     return bindLogin();
   }
-  const [trash, backups] = await Promise.all([api("/api/trash"), api("/api/backups").catch(() => [])]);
+  if (!isAdmin()) {
+    const u = me.user;
+    app.innerHTML = `
+      <section class="narrow">
+        <h1>Your account</h1>
+        <p class="person">${u.picture ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer">` : ""}
+          <span><b>${esc(u.name)}</b><br><span class="muted">${esc(u.email)} · editor</span></span></p>
+        <p>You can add, import and edit any recipe. Recipes you add say “Added by ${esc(u.name)}”.
+           If you move one to the trash by mistake, ask an admin to restore it.</p>
+        <p><a href="/?by=${encodeURIComponent(u.id)}">See the recipes you've added</a></p>
+        <button id="logout" class="ghost">Sign out</button>
+      </section>`;
+    return bindLogout();
+  }
+  const [trash, backups, people] = await Promise.all([
+    api("/api/trash"),
+    api("/api/backups").catch(() => []),
+    api("/api/users"),
+  ]);
+  const u = me.user;
   app.innerHTML = `
     <section class="narrow">
-      <h1>Keep your recipes safe</h1>
+      <h1>Admin</h1>
+      <p class="muted">Signed in as ${esc(u.name)}${u.viaPassword ? " (admin password)" : ` · ${esc(u.email)}`}</p>
+
+      <h2>People</h2>
+      <p class="muted">Only people listed here can sign in (with Google, using this email address). Anyone can view recipes without signing in.
+        Editors can add, import and edit any recipe and move recipes to the trash. Admins can also manage people, the trash and backups.</p>
+      <ul class="history people-list">${people
+        .map(
+          (p) => `<li class="${p.disabled_at ? "disabled" : ""}">
+            <span>${p.picture ? `<img src="${esc(p.picture)}" alt="" referrerpolicy="no-referrer">` : ""}<b>${esc(p.name)}</b>
+              <span class="muted">${esc(p.email)} · ${p.role}${p.disabled_at ? " · disabled" : p.last_login_at ? ` · last signed in ${new Date(p.last_login_at).toLocaleDateString()}` : " · hasn't signed in yet"}</span></span>
+            ${p.id === u.id ? `<span class="muted">you</span>` : `<span class="row">
+              <button class="ghost small" data-role="${p.id}" data-to="${p.role === "admin" ? "editor" : "admin"}">Make ${p.role === "admin" ? "editor" : "admin"}</button>
+              <button class="ghost small ${p.disabled_at ? "" : "danger"}" data-disable="${p.id}" data-to="${p.disabled_at ? "" : "1"}">${p.disabled_at ? "Re-enable" : "Disable"}</button>
+            </span>`}
+          </li>`,
+        )
+        .join("") || `<li class="muted">Nobody yet. Add yourself first so your recipes are credited to you.</li>`}</ul>
+      <form id="add-person" class="row wrap">
+        <label>Name <input name="name" required placeholder="Aunt Sue"></label>
+        <label>Google email <input name="email" type="email" required placeholder="sue@gmail.com"></label>
+        <label>Role <select name="role"><option value="editor">Editor</option><option value="admin">Admin</option></select></label>
+        <button>Add person</button>
+      </form>
+      <p class="muted">After adding someone, send them the link to this site and tell them to use “Sign in with Google”.</p>
+
+      <h2>Keep your recipes safe</h2>
       <p>Your recipes are protected in several ways at once, so losing one copy doesn't lose them:</p>
       <ol class="safety">
         <li><b>Every edit is kept.</b> Each recipe has a History, and deleting only moves it to the trash.</li>
@@ -523,7 +604,7 @@ async function viewSettings() {
           : `<p class="muted">Trash is empty.</p>`
       }
 
-      <h2>Account</h2>
+      <h2>Sign out</h2>
       <button id="logout" class="ghost">Sign out</button>
     </section>`;
 
@@ -532,8 +613,8 @@ async function viewSettings() {
     if (!file) return;
     try {
       const res = await api("/api/import", { method: "POST", json: JSON.parse(await file.text()) });
-      toast(`Restored: ${res.created} added, ${res.updated} updated, ${res.skipped} unchanged`);
-      viewSettings();
+      toast(`Restored: ${res.created} added, ${res.updated} updated, ${res.skipped} unchanged${res.usersAdded ? `, ${res.usersAdded} people` : ""}`);
+      viewSettings(params);
     } catch (err) {
       toast(err.message, true);
     }
@@ -542,7 +623,7 @@ async function viewSettings() {
     try {
       const r = await api("/api/backups", { method: "POST" });
       toast(`Backed up ${r.recipes} recipes`);
-      viewSettings();
+      viewSettings(params);
     } catch (err) {
       toast(err.message, true);
     }
@@ -551,9 +632,42 @@ async function viewSettings() {
     b.addEventListener("click", async () => {
       await api(`/api/recipes/${b.dataset.restore}/restore`, { method: "POST" });
       toast("Restored");
-      viewSettings();
+      viewSettings(params);
     }),
   );
+  bindLogout();
+  document.getElementById("add-person").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const p = await api("/api/users", { method: "POST", json: Object.fromEntries(new FormData(e.target)) });
+      toast(`Added ${p.name}`);
+      viewSettings(params);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  });
+  const patchPerson = async (id, patch, msg) => {
+    try {
+      await api(`/api/users/${id}`, { method: "PATCH", json: patch });
+      toast(msg);
+      viewSettings(params);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+  app.querySelectorAll("[data-role]").forEach((b) =>
+    b.addEventListener("click", () => patchPerson(b.dataset.role, { role: b.dataset.to }, `Now ${b.dataset.to === "admin" ? "an admin" : "an editor"}`)),
+  );
+  app.querySelectorAll("[data-disable]").forEach((b) =>
+    b.addEventListener("click", () => {
+      const disable = !!b.dataset.to;
+      if (disable && !confirm("Disable this person? They'll be signed out right away. Their recipes stay.")) return;
+      patchPerson(b.dataset.disable, { disabled: disable }, disable ? "Disabled" : "Re-enabled");
+    }),
+  );
+}
+
+function bindLogout() {
   document.getElementById("logout").onclick = async () => {
     await api("/api/logout", { method: "POST" });
     me = await api("/api/me");
@@ -591,7 +705,7 @@ document.addEventListener("click", (e) => {
   if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
   if (a.target || a.hasAttribute("download") || a.href.startsWith("javascript:")) return;
   const url = new URL(a.href);
-  if (url.origin !== location.origin || /^\/(api|images|bookmarklet)\b/.test(url.pathname)) return;
+  if (url.origin !== location.origin || /^\/(api|images|bookmarklet|auth|privacy)\b/.test(url.pathname)) return;
   e.preventDefault();
   go(url.pathname + url.search);
 });
@@ -609,7 +723,7 @@ async function route() {
     else if (parts[0] === "r" && parts[1]) await viewRecipe(parts[1]);
     else if (parts[0] === "new") await viewEdit(null);
     else if (parts[0] === "import") await viewImport(params);
-    else if (parts[0] === "settings") await viewSettings();
+    else if (parts[0] === "settings") await viewSettings(params);
     else if (parts[0] === "cookbook") await viewCookbook();
     else await viewList(params);
   } catch (err) {

@@ -8,12 +8,18 @@
     "directory": "./public",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*", "/images/*", "/bookmarklet", "/r/*"]
+    "run_worker_first": ["/api/*", "/images/*", "/bookmarklet", "/r/*", "/auth/*"]
   },
+  // Sign-in attempts with the admin password: 5/min per IP, 30/min overall.
+  "ratelimits": [
+    { "name": "LOGIN_LIMIT_IP", "namespace_id": "1001", "simple": { "limit": 5, "period": 60 } },
+    { "name": "LOGIN_LIMIT_ALL", "namespace_id": "1002", "simple": { "limit": 30, "period": 60 } }
+  ],
   "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "martha" }],
   // Nightly JSON backup to R2 at 09:00 UTC.
   "triggers": { "crons": ["0 9 * * *"] },
   "observability": { "enabled": true }
   // Secrets (set with `npx wrangler secret put NAME`):
-  //   TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, ADMIN_PASSWORD
+  //   TURSO_DATABASE_URL, TURSO_AUTH_TOKEN, ADMIN_PASSWORD,
+  //   GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
 }

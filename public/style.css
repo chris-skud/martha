@@ -148,3 +148,20 @@ summary { cursor: pointer; font-weight: 600; }
   .cookbook .recipe { break-before: page; border: 0; margin: 0; }
   li, h4 { break-inside: avoid; }
 }
+
+/* accounts */
+.button.google { background: #fff; color: #1f1f1f; border-color: #dadce0; padding-left: 2.6rem; position: relative; }
+.button.google::before {
+  content: ""; position: absolute; left: .9rem; top: 50%; width: 18px; height: 18px; transform: translateY(-50%);
+  background: conic-gradient(from -45deg, #ea4335 0 25%, #fbbc05 0 50%, #34a853 0 75%, #4285f4 0); border-radius: 50%;
+  -webkit-mask: radial-gradient(circle, transparent 4px, #000 4.5px); mask: radial-gradient(circle, transparent 4px, #000 4.5px);
+}
+.person { display: flex; gap: .75rem; align-items: center; }
+.person img, .people-list img { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; vertical-align: middle; margin-right: .5rem; }
+.people-list li > span:first-child { display: flex; align-items: center; flex-wrap: wrap; gap: .25rem .5rem; }
+.people-list li.disabled { opacity: .55; }
+.people-list .row { flex: 0 0 auto; gap: .4rem; }
+.chips.people { align-items: center; }
+.chips.people > .muted { font-size: .85rem; margin-right: .25rem; }
+.card .by { margin-top: .15rem; font-size: .8rem; }
+#add-person { margin-top: 1rem; }
