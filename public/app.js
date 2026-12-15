@@ -285,7 +285,13 @@ async function viewRecipe(id) {
   };
 }
 
-async function viewEdit(id, prefill) {
+function importNotice({ partial, guessed }) {
+  if (guessed) return "This site doesn't label its recipe, so Martha sorted the lines into ingredients, steps and notes. Give them a quick check before saving.";
+  if (partial) return "Only part of the recipe was found. Please fill in the rest.";
+  return null;
+}
+
+async function viewEdit(id, prefill, notice) {
   setNav(id ? "" : prefill ? "import" : "new");
   if (!me.authed) return needLogin();
   const r = id ? await api(`/api/recipes/${id}`) : { tags: [], ingredients: [], instructions: [], ...(prefill || {}) };
@@ -294,7 +300,7 @@ async function viewEdit(id, prefill) {
   app.innerHTML = `
     <section class="narrow">
       <h1>${id ? "Edit recipe" : prefill ? "Review import" : "New recipe"}</h1>
-      ${prefill ? `<p class="muted">Check everything below, add any notes of your own, then save.</p>` : ""}
+      ${notice ? `<p class="banner">${esc(notice)}</p>` : prefill ? `<p class="muted">Check everything below, add any notes of your own, then save.</p>` : ""}
       <form id="edit" class="stack">
         <label>Title <input name="title" required value="${v("title")}" placeholder="Mom's apple pie"></label>
         <label>Short description <textarea name="description" rows="2">${v("description")}</textarea></label>
@@ -405,8 +411,7 @@ async function viewImport(params) {
     localStorage.removeItem("martha-pending-import");
     const data = raw ? JSON.parse(raw) : null;
     if (data?.recipe) {
-      if (data.partial) toast("Only part of the recipe was found. Please fill in the rest.", true);
-      return viewEdit(null, data.recipe);
+      return viewEdit(null, data.recipe, importNotice(data));
     }
     toast(data?.error || "Nothing to import", true);
   }
@@ -443,9 +448,8 @@ async function viewImport(params) {
     btn.disabled = true;
     btn.textContent = "Working…";
     try {
-      const { recipe, partial } = await api("/api/scrape", { method: "POST", json });
-      if (partial) toast("Only part of the recipe was found. Please fill in the rest.", true);
-      viewEdit(null, recipe);
+      const result = await api("/api/scrape", { method: "POST", json });
+      viewEdit(null, result.recipe, importNotice(result));
     } catch (err) {
       toast(err.message, true);
       btn.disabled = false;

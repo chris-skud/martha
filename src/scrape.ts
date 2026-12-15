@@ -5,7 +5,8 @@ import type { RecipeInput } from "./types.ts";
 // recipe without the life story, ads and popups, so we read it and ignore the rest of the page.
 // This is the same primary strategy used by recipe-scrapers (Python) and similar libraries.
 
-export type ScrapeResult = { recipe: RecipeInput; partial: boolean };
+/** partial: something is missing. guessed: no recipe markup, lines were sorted heuristically. */
+export type ScrapeResult = { recipe: RecipeInput; partial: boolean; guessed?: boolean };
 
 const ENTITIES: Record<string, string> = {
   amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—",
@@ -235,22 +236,139 @@ export function extractRecipe(html: string, pageUrl: string): ScrapeResult | nul
     }
   }
 
-  // No structured data: hand back what we can so the user can fill in the rest.
-  const title = metaContent(html, "og:title") ?? clean(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]);
+  // No recipe markup: read the main article text and sort the lines ourselves.
+  const title = pageTitle(html, siteName);
   if (!title) return null;
-  return {
-    partial: true,
-    recipe: {
-      title,
-      description: metaContent(html, "og:description") ?? metaContent(html, "description"),
-      tags: [],
-      ingredients: [],
-      instructions: [],
-      source_name: siteName,
-      source_url: pageUrl,
-      image_url: absolutize(metaContent(html, "og:image"), pageUrl),
-    },
+  const guessed = guessFromArticle(html);
+  const recipe: RecipeInput = {
+    title,
+    description: plausibleDescription(metaContent(html, "og:description") ?? metaContent(html, "description")),
+    tags: [],
+    ingredients: guessed?.ingredients ?? [],
+    instructions: guessed?.instructions ?? [],
+    servings: guessed?.servings ?? null,
+    notes: guessed?.notes ?? null,
+    source_name: siteName,
+    source_url: pageUrl,
+    image_url: plausibleImage(absolutize(metaContent(html, "og:image"), pageUrl)),
   };
+  return {
+    recipe,
+    partial: !recipe.ingredients.length || !recipe.instructions.length,
+    guessed: !!guessed,
+  };
+}
+
+// ---------- fallback for pages without schema.org/Recipe ----------
+
+/** Article/BlogPosting headline, else og:title/<title> minus the site-name decoration. */
+function pageTitle(html: string, siteName: string | null): string | null {
+  for (const m of html.matchAll(/<script\b[^>]*application\/ld\+json[^>]*>([\s\S]*?)<\/script>/gi)) {
+    const nodes = asArray(parseJsonLd(m[1])).flatMap((n: any) => [n, ...asArray(n?.["@graph"])]);
+    const art = nodes.find((n: any) => ["Article", "BlogPosting", "NewsArticle"].some((t) => hasType(n, t)) && n.headline);
+    if (art) return clean(art.headline);
+  }
+  let t = metaContent(html, "og:title") ?? clean(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1]);
+  if (!t) return null;
+  t = t.split(/\s+[|–—]\s+/)[0];
+  if (siteName) {
+    const site = siteName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    t = t.replace(new RegExp(`^${site}\\s*[-:–—]\\s*|\\s*[-:–—]\\s*${site}$`, "i"), "");
+  }
+  return t.trim() || null;
+}
+
+const plausibleDescription = (d: string | null) => (d && d.length >= 40 && /\s/.test(d) ? d : null);
+const plausibleImage = (u: string | null) => {
+  if (!u) return null;
+  try {
+    const { pathname } = new URL(u);
+    return pathname.length > 1 && !/logo|favicon|placeholder|default/i.test(pathname) ? u : null;
+  } catch {
+    return null;
+  }
+};
+
+/** Inner HTML of the first element whose opening tag matches `open`, honoring nesting. */
+function elementBody(html: string, open: RegExp): string | null {
+  const m = open.exec(html);
+  if (!m) return null;
+  const tag = m[1].toLowerCase();
+  const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, "gi");
+  re.lastIndex = m.index + m[0].length;
+  let depth = 1;
+  for (let t; (t = re.exec(html)); ) {
+    depth += t[1] ? -1 : 1;
+    if (depth === 0) return html.slice(m.index + m[0].length, t.index);
+  }
+  return html.slice(m.index + m[0].length);
+}
+
+const BODY_CANDIDATES = [
+  /<(\w+)\b[^>]*\bitemprop\s*=\s*["']articleBody["'][^>]*>/i,
+  /<(\w+)\b[^>]*\bclass\s*=\s*["'][^"']*\b(?:entry-content|post-content|article-content|post-body|recipe-content)\b[^"']*["'][^>]*>/i,
+  /<(article)\b[^>]*>/i,
+  /<(main)\b[^>]*>/i,
+];
+
+function htmlToLines(fragment: string): string[] {
+  const text = fragment
+    .replace(/<(script|style|noscript|svg|form|nav|aside|figure|button|iframe)\b[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/?(?:p|div|li|ul|ol|h[1-6]|tr|section|blockquote)\b[^>]*>/gi, "\n");
+  return clean(text)
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l && !/^[\s\u00a0]*$/.test(l));
+}
+
+const QTY =
+  /^(?:\d|[½⅓⅔¼¾⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]|(?:one|two|three|four|five|six|a|an|half|several|few|pinch|dash|handful|juice|zest)\b)/i;
+const toTitleCase = (s: string) => s.toLowerCase().replace(/\b([a-z])/g, (c) => c.toUpperCase());
+
+/** Sort article lines into ingredients / steps / notes. Returns null if it doesn't look like a recipe. */
+export function guessFromArticle(html: string) {
+  let lines: string[] = [];
+  for (const re of BODY_CANDIDATES) {
+    const body = elementBody(html, re);
+    if (body) lines = htmlToLines(body);
+    if (lines.length >= 3) break;
+  }
+  const ingredients: string[] = [], instructions: string[] = [], notes: string[] = [];
+  let servings: string | null = null;
+  let heading: string | null = null;
+  const headed = new WeakMap<string[], string | null>();
+  const push = (list: string[], line: string) => {
+    if (heading && headed.get(list) !== heading) list.push(`## ${heading}`);
+    headed.set(list, heading);
+    list.push(line);
+  };
+
+  for (const raw of lines) {
+    const line = raw.replace(/\s+/g, " ").trim();
+    const letters = line.replace(/[^a-z]/gi, "");
+    const isHeading =
+      line.length <= 60 &&
+      ((letters.length >= 4 && letters === letters.toUpperCase()) || /^(?:for )?the [^.]{2,40}:$|^[^.]{2,40}:$/i.test(line));
+    if (isHeading) {
+      heading = /[a-z]/.test(line) ? line.replace(/:$/, "") : toTitleCase(line.replace(/:$/, ""));
+      continue;
+    }
+    const yieldLine = line.match(/^(?:makes|serves|yields?:?|servings:?)\s+(.{1,40}?)\.?$/i);
+    if (yieldLine && !servings && !heading) {
+      servings = /^makes/i.test(line) ? line.replace(/^makes\s+/i, "").replace(/\.$/, "") : yieldLine[1];
+      continue;
+    }
+    const numberedStep = line.match(/^(?:step\s*)?\d{1,2}[.)]\s+(.{20,})$/i);
+    if (numberedStep) push(instructions, numberedStep[1]);
+    else if (QTY.test(line) && line.length <= 200 && !/[.!?]\s+[A-Z]/.test(line)) push(ingredients, line);
+    else if (/\bto taste\b|^(?:salt|pepper|kosher salt|black pepper)\b/i.test(line) && line.length <= 60) push(ingredients, line);
+    else if (line.length >= 12 && /[.!)]$/.test(line) && !/^(?:adapted|recipe|source|from|by|courtesy)\b/i.test(line)) push(instructions, line);
+    else notes.push(line);
+  }
+  if (ingredients.filter((l) => !l.startsWith("## ")).length < 2) return null;
+  return { ingredients, instructions, servings, notes: notes.length ? notes.join("\n") : null };
 }
 
 const BROWSER_HEADERS = {
