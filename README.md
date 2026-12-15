@@ -60,6 +60,9 @@ email addresses you've added under **Admin → People** get in. Nobody can sign 
 - Recipes show **Added by …**, the recipe list can be filtered by who added them, and History shows who made each change.
 - Disabling someone signs them out immediately; their recipes stay.
 - The `ADMIN_PASSWORD` login still works as a break-glass admin (rate limited to 5 tries/min per IP).
+  It's hidden from the normal sign-in page: go to **/settings?admin** to use it. It also appears
+  automatically if Google sign-in isn't configured. You need it to restore a backup into an empty database,
+  since an empty database has no People to sign in as.
 
 One-time Google setup:
 1. In [Google Cloud Console](https://console.cloud.google.com/), create a project, then **Google Auth Platform → Branding** (app name, your email) and **Audience → External → Publish app**.

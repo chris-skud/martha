@@ -105,13 +105,17 @@ const loginForm = (message) => {
   ${message ? `<p class="banner">${esc(message)}</p>` : ""}
   ${me.googleEnabled ? `<p><a class="button google" href="/auth/google?next=${next}">Sign in with Google</a></p>
     <p class="muted">Recipes are open to everyone. Family and friends who've been invited can sign in to add and edit them. <a href="/privacy">Privacy</a></p>` : ""}
-  <details ${me.googleEnabled ? "" : "open"}>
-    <summary>Admin password</summary>
+  ${
+    // The break-glass admin password is hidden from everyday sign-in: it shows only at
+    // /settings?admin, or whenever Google sign-in isn't configured (so you can't be locked out).
+    !me.googleEnabled || new URLSearchParams(location.search).has("admin")
+      ? `<h2>Admin password</h2>
     <form id="login" class="stack">
       <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
       <button>Sign in</button>
-    </form>
-  </details>`;
+    </form>`
+      : ""
+  }`;
 };
 
 function bindLogin() {
